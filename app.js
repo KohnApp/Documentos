@@ -3,10 +3,10 @@
  *  Funciona sin internet: la app y los PDF quedan guardados en el teléfono.
  *  Con conexión, sincroniza con el motor (Apps Script + Drive) de la familia.
  * ========================================================================= */
-import * as pdfjsLib from './lib/pdf.min.mjs';
-pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
+import * as pdfjsLib from './pdf.min.mjs';
+pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const PREFIJO_CODIGO = 'DOCFAM1:';
 const TIPOS_TITULAR = ['Persona', 'Mascota', 'Vehículo', 'Otro'];
 const BLOQUEO_TRAS_MS = 60 * 1000;   // vuelve a pedir Face ID tras 1 minuto en segundo plano
@@ -414,7 +414,7 @@ function pintarBarra() {
 function pVincular() {
   const codigoHash = (location.hash.match(/codigo=([^&]+)/) || [])[1] || '';
   $app.innerHTML = `<div class="centro">
-    <img class="logo" src="icons/icon-192.png" alt="">
+    <img class="logo" src="icon-192.png" alt="">
     <h1>Documentos Familia</h1>
     <p>Para empezar, pegá el código de vinculación que te llegó por mail.</p>
     ${esIOS && !esInstalada ? `<div class="aviso-ios"><b>Primero instalala:</b> tocá el botón Compartir de Safari → <b>Agregar a pantalla de inicio</b>. Después abrila desde el ícono y pegá el código ahí (lo que hagas en Safari no pasa a la app instalada).</div>` : ''}
@@ -467,7 +467,7 @@ async function vincular() {
 /* ---------- Pantalla: bloqueo ---------- */
 function pBloqueo() {
   $app.innerHTML = `<div class="centro">
-    <img class="logo" src="icons/icon-192.png" alt="">
+    <img class="logo" src="icon-192.png" alt="">
     <h1>Documentos${S.estado?.familia ? ' ' + esc(S.estado.familia) : ''}</h1>
     <p>Bloqueada</p>
     <button class="btn pri ancho" data-a="desbloquear">Desbloquear con Face ID</button>

@@ -1,15 +1,15 @@
 /* Documentos Familia — service worker: guarda la app en el teléfono para usarla sin internet */
-const CACHE = 'documentos-v1.0.0';
+const CACHE = 'documentos-v1.0.1';
 const ARCHIVOS = [
   './',
   './index.html',
   './app.js',
   './manifest.json',
-  './lib/pdf.min.mjs',
-  './lib/pdf.worker.min.mjs',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/apple-touch-icon.png',
+  './pdf.min.mjs',
+  './pdf.worker.min.mjs',
+  './icon-192.png',
+  './icon-512.png',
+  './apple-touch-icon.png',
 ];
 
 self.addEventListener('install', e => {
