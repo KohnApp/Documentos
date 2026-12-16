@@ -6,7 +6,7 @@
 import * as pdfjsLib from './pdf.min.mjs';
 pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
-const VERSION = '1.0.2';
+const VERSION = '1.1.0';
 const PREFIJO_CODIGO = 'DOCFAM1:';
 const TIPOS_TITULAR = ['Persona', 'Mascota', 'Vehículo', 'Otro'];
 const BLOQUEO_TRAS_MS = 60 * 1000;   // vuelve a pedir Face ID tras 1 minuto en segundo plano
@@ -124,6 +124,34 @@ const catPorId = id => cats().find(c => c.id === id);
 const titPorId = id => tits().find(t => t.id === id);
 const docPorId = id => docs().find(d => d.id === id);
 const nombresTit = d => d.titulares.map(id => titPorId(id)?.nombre).filter(Boolean);
+
+// Campos de datos: unión de los campos de las categorías (sin repetir)
+function camposDeCats(ids) {
+  const vistos = new Set(), out = [];
+  cats().filter(c => ids.includes(c.id)).forEach(c => (c.campos || []).forEach(f => {
+    if (f && f.n && !vistos.has(f.n)) { vistos.add(f.n); out.push(f); }
+  }));
+  return out;
+}
+function camposDeDoc(d) {
+  const out = camposDeCats(d.categorias);
+  Object.keys(d.datos || {}).forEach(k => { if (!out.some(f => f.n === k)) out.push({ n: k, t: /^\d{4}-\d{2}-\d{2}$/.test(d.datos[k]) ? 'fecha' : 'texto' }); });
+  return out;
+}
+const valorDato = (f, v) => f.t === 'fecha' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? fmtFecha(v) : v;
+function textoDatos(d) {
+  const l = ['*' + d.nombre + '*'];
+  camposDeDoc(d).forEach(f => { const v = (d.datos || {})[f.n]; if (v) l.push(f.n + ': ' + valorDato(f, v)); });
+  if (d.vencimiento) l.push('Vencimiento: ' + fmtFecha(d.vencimiento));
+  return l.join('\n');
+}
+const camposATexto = cs => (cs || []).map(f => f.n + (f.t === 'fecha' ? ' (fecha)' : '')).join('\n');
+function textoACampos(t) {
+  return String(t || '').split('\n').map(x => x.trim()).filter(Boolean).map(x => {
+    const m = x.match(/^(.*?)\s*\((fecha)\)\s*$/i);
+    return m ? { n: m[1].trim(), t: 'fecha' } : { n: x, t: 'texto' };
+  });
+}
 
 // Estado de vencimiento: igual criterio que el motor (ventana = meses de aviso)
 function infoVenc(d) {
@@ -425,16 +453,33 @@ function pVincular() {
   </div>`;
 }
 
-async function vincular() {
-  // Acepta el código aunque se haya copiado el mail entero, con saltos de línea o caracteres invisibles
-  const crudo = document.getElementById('codigo').value.replace(/[­​-‍﻿]/g, '');
-  const candidatos = [crudo, crudo.replace(/\s+/g, '')]
-    .map(t => (t.match(/DOCFAM1:([A-Za-z0-9_-]{20,})/) || [])[1]).filter(Boolean);
-  let o = null;
-  for (const c of candidatos) {
-    try { o = JSON.parse(b64urlDecodeTexto(c)); break; } catch (e) { /* probar el siguiente */ }
+// Busca el bloque que empieza con "eyJ" (así empieza siempre el código) y lo decodifica,
+// ignorando lo que haya pegado antes o después.
+function extraerCodigo(texto) {
+  const limpio = String(texto || '').replace(/[\u00AD\u200B-\u200D\uFEFF]/g, '');
+  for (const v of [limpio, limpio.replace(/\s+/g, '')]) {
+    const re = /eyJ[A-Za-z0-9_\-+/]+/g;
+    let m;
+    while ((m = re.exec(v))) {
+      let b = m[0].replace(/-/g, '+').replace(/_/g, '/');
+      if (b.length % 4 === 1) b = b.slice(0, -1);
+      while (b.length % 4) b += '=';
+      try {
+        const t = new TextDecoder().decode(new Uint8Array(b64ToBuf(b)));
+        const fin = t.indexOf('}');
+        if (fin < 0) continue;
+        const o = JSON.parse(t.slice(0, fin + 1));
+        if (o.u && o.k) return o;
+      } catch (e) { /* probar el siguiente */ }
+    }
   }
-  if (!o) { toast('No encontré el código. Copiá desde “DOCFAM1:” hasta el final.'); return; }
+  return null;
+}
+
+async function vincular() {
+  // Acepta el código con o sin "DOCFAM1:", copiado de más, partido en líneas o con caracteres invisibles
+  const o = extraerCodigo(document.getElementById('codigo').value);
+  if (!o) { toast('No reconozco el código. Copiá el texto largo del mail y pegalo de nuevo.'); return; }
   let cfg;
   try {
     cfg = { url: o.u, clave: o.k, familia: o.f || '' };
@@ -494,7 +539,7 @@ function filaDoc(d) {
 
 function pInicio() {
   const q = S.buscar.trim().toLowerCase();
-  const lista = docs().filter(d => !q || d.nombre.toLowerCase().includes(q) || (d.notas || '').toLowerCase().includes(q) || nombresTit(d).join(' ').toLowerCase().includes(q))
+  const lista = docs().filter(d => !q || d.nombre.toLowerCase().includes(q) || (d.notas || '').toLowerCase().includes(q) || nombresTit(d).join(' ').toLowerCase().includes(q) || Object.values(d.datos || {}).join(' ').toLowerCase().includes(q))
     .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
 
   const atencion = lista.filter(d => { const v = infoVenc(d); return v && v.nivel !== 'ok'; })
@@ -541,12 +586,13 @@ async function pVisor() {
   const zoom = S.params.zoom || 1;
   const cs = d.categorias.map(id => catPorId(id)?.nombre).filter(Boolean);
   const ts = nombresTit(d);
-  $app.innerHTML = `${encabezado(d.nombre, { atras: 'inicio', derecha: `<button class="btn-ic" data-a="compartir" data-id="${d.id}">Compartir</button>` })}
+  $app.innerHTML = `${encabezado(d.nombre, { atras: 'inicio', derecha: `<button class="btn-ic" data-a="pantalla-completa" aria-label="Pantalla completa">⛶</button><button class="btn-ic" data-a="compartir" data-id="${d.id}">Compartir</button>` })}
   <div class="visor" id="visor"><div class="msg">Abriendo…</div></div>
   <div class="zoom" id="zoom" style="display:none">
     <button data-a="zoom" data-z="-1" aria-label="Achicar">−</button><span>${Math.round(zoom * 100)}%</span><button data-a="zoom" data-z="1" aria-label="Agrandar">＋</button>
+    <button data-a="pantalla-completa" style="font-size:14px;padding:0 12px">⛶ Pantalla completa</button>
   </div>
-  <div class="info-doc"><div class="card">
+  <div class="info-doc">${htmlDatosVisor(d)}<div class="card">
     <div><b>Categoría:</b> ${esc(cs.join(', ') || '—')}</div>
     <div><b>Titular:</b> ${esc(ts.join(', ') || '—')}</div>
     <div><b>Vencimiento:</b> ${d.vencimiento ? fmtFecha(d.vencimiento) + ' ' + badgeVenc(d) : 'sin vencimiento'}</div>
@@ -603,6 +649,69 @@ async function pVisor() {
   }
 }
 
+function htmlDatosVisor(d) {
+  const campos = camposDeDoc(d);
+  const conValor = campos.filter(f => (d.datos || {})[f.n]);
+  if (!campos.length) return '';
+  if (!conValor.length) return `<div class="card"><h3>Datos</h3><div class="ayuda">Todavía no cargaste los datos. Tocá <b>Editar</b> para completarlos.</div></div>`;
+  return `<div class="card datos"><h3>Datos</h3>
+    ${conValor.map(f => `<button class="dato" data-a="copiar-valor" data-v="${esc(d.datos[f.n])}"><span>${esc(f.n)}</span><b>${esc(valorDato(f, d.datos[f.n]))}</b></button>`).join('')}
+    <div class="ayuda">Tocá un dato para copiarlo.</div>
+    <div class="fila" style="margin-top:10px">
+      <button class="btn" data-a="copiar-datos" data-id="${d.id}">Copiar todo</button>
+      <button class="btn pri" data-a="whatsapp-datos" data-id="${d.id}">WhatsApp</button>
+    </div></div>`;
+}
+
+async function copiarTexto(t, msg) {
+  try { await navigator.clipboard.writeText(t); toast(msg || 'Copiado'); }
+  catch (e) {
+    const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); toast(msg || 'Copiado'); } catch (x) { toast('No se pudo copiar'); }
+    ta.remove();
+  }
+}
+
+// Pantalla completa: solo el documento, fondo blanco, con opción de girar
+function rotarImagen(src, grados) {
+  return new Promise(res => {
+    const im = new Image();
+    im.onload = () => {
+      const c = document.createElement('canvas');
+      const g = grados % 180 !== 0;
+      c.width = g ? im.height : im.width; c.height = g ? im.width : im.height;
+      const x = c.getContext('2d');
+      x.translate(c.width / 2, c.height / 2); x.rotate(grados * Math.PI / 180);
+      x.drawImage(im, -im.width / 2, -im.height / 2);
+      res(c.toDataURL('image/jpeg', 0.92));
+    };
+    im.src = src;
+  });
+}
+async function pantallaCompleta() {
+  const pags = [...document.querySelectorAll('#visor .pagina')];
+  if (!pags.length) { toast('Esperá a que termine de abrir'); return; }
+  const originales = pags.map(p => p.tagName === 'CANVAS' ? p.toDataURL('image/jpeg', 0.92) : p.src);
+  const ov = document.createElement('div');
+  ov.className = 'pcompleta';
+  ov.innerHTML = `<div class="pc-cont"></div><div class="pc-bar"><button data-pc="girar">⟳ Girar</button><button data-pc="cerrar">✕ Cerrar</button></div>`;
+  const cont = ov.querySelector('.pc-cont');
+  let giro = 0;
+  const pintar = async () => {
+    const srcs = giro ? await Promise.all(originales.map(o => rotarImagen(o, giro))) : originales;
+    cont.innerHTML = srcs.map(s => `<img src="${s}" alt="">`).join('');
+  };
+  ov.addEventListener('click', async e => {
+    const b = e.target.closest('[data-pc]');
+    if (!b) return;
+    if (b.dataset.pc === 'cerrar') { try { if (document.fullscreenElement) await document.exitFullscreen(); } catch (x) { } ov.remove(); return; }
+    giro = (giro + 90) % 360; await pintar();
+  });
+  document.body.appendChild(ov);
+  await pintar();
+  try { await ov.requestFullscreen?.(); } catch (e) { }
+}
+
 async function compartir(id) {
   const d = docPorId(id);
   const reg = d && await DB.get('pdfs', d.archivo_id);
@@ -623,7 +732,7 @@ function nuevoForm(extra = {}) {
   F = {
     modo: 'nuevo', docId: null, entrada: null, archivo: null,
     categorias: [], titulares: [], nombre: '', nombreManual: false,
-    vencimiento: '', avisar: '', repetir: '', notas: '',
+    vencimiento: '', avisar: '', repetir: '', notas: '', datos: {}, intentosDNI: 0,
     ...extra,
   };
 }
@@ -633,6 +742,7 @@ function formDesdeDoc(d) {
     categorias: d.categorias.slice(), titulares: d.titulares.slice(),
     nombre: d.nombre, nombreManual: true, vencimiento: d.vencimiento || '',
     avisar: d.avisar_meses_antes ?? '', repetir: d.repetir_cada_dias ?? '', notas: d.notas || '',
+    datos: { ...(d.datos || {}) },
   });
 }
 
@@ -686,6 +796,7 @@ function pForm() {
       <input class="in" id="f-venc" type="date" value="${esc(F.vencimiento)}">
       ${F.vencimiento ? `<button class="btn-link" data-a="sin-venc">Quitar vencimiento</button>` : ''}
     </div>
+    ${htmlDatosForm()}
     <div class="card">
       <details ${F.avisar !== '' || F.repetir !== '' || F.notas ? 'open' : ''}>
         <summary>Más opciones</summary>
@@ -704,6 +815,21 @@ function pForm() {
   </main>`;
 }
 
+function esDNI() { return cats().some(c => F.categorias.includes(c.id) && /\bdni\b/i.test(c.nombre)); }
+
+function htmlDatosForm() {
+  const campos = camposDeCats(F.categorias);
+  if (!campos.length) return '';
+  const lector = esDNI() ? (F.intentosDNI >= 2
+    ? `<div class="ayuda" style="margin-bottom:6px">No pude leer el código de barras. Completá los datos a mano.</div>`
+    : `<button class="btn ancho" data-a="leer-dni" style="margin-bottom:6px">🔎 Leer datos del código del DNI</button>
+       <div class="ayuda" style="margin-bottom:6px">Lee el código de barras del PDF y completa los campos.${F.intentosDNI ? ' Primer intento sin éxito: probá una vez más.' : ''}</div>`) : '';
+  return `<div class="card"><h3>Datos del documento</h3>${lector}
+    ${campos.map((f, i) => `<label class="lb" for="dato-${i}">${esc(f.n)}</label>
+      <input class="in" id="dato-${i}" data-campo="${esc(f.n)}" ${f.t === 'fecha' ? 'type="date"' : 'autocapitalize="characters"'} value="${esc(F.datos[f.n] || '')}">`).join('')}
+    <div class="ayuda">Todos opcionales. Después los copiás o mandás por WhatsApp desde el documento.</div></div>`;
+}
+
 function leerCamposForm() {
   const v = id => document.getElementById(id)?.value ?? '';
   if (!document.getElementById('f-nombre')) return;
@@ -712,6 +838,14 @@ function leerCamposForm() {
   F.avisar = v('f-avisar');
   F.repetir = v('f-repetir');
   F.notas = v('f-notas');
+  document.querySelectorAll('[data-campo]').forEach(el => { F.datos[el.dataset.campo] = el.value.trim(); });
+}
+
+// Vuelve a dibujar el formulario SIN releer los campos (para no pisar datos recién cargados)
+function repintarForm() {
+  const y = window.scrollY;
+  pForm();
+  window.scrollTo(0, y);
 }
 
 function reRenderForm() {
@@ -769,6 +903,7 @@ async function guardarDoc() {
     avisar_meses_antes: F.avisar === '' ? null : Number(F.avisar),
     repetir_cada_dias: F.repetir === '' ? null : Number(F.repetir),
     notas: F.notas.trim(),
+    datos: Object.fromEntries(Object.entries(F.datos).filter(([k, v]) => v)),
   };
   if (F.archivo) {
     datos.archivo_b64 = bufToB64(F.archivo.buf);
@@ -824,6 +959,9 @@ function htmlCategoria(c = {}) {
     </div>
     <label class="lb">Mandar los avisos a</label>
     ${usuarios.map(u => `<label class="check"><input type="checkbox" name="destinatarios" data-multi="1" value="${esc(u.email)}" ${dest.map(x => x.toLowerCase()).includes(u.email.toLowerCase()) ? 'checked' : ''}> ${esc(u.nombre)} <span style="color:var(--sub);font-size:13px">${esc(u.email)}</span></label>`).join('')}
+    <label class="lb">Datos de cada documento (uno por renglón)</label>
+    <textarea class="in" name="campos" rows="6" placeholder="N° de socio&#10;Vence (fecha)">${esc(camposATexto(c.campos))}</textarea>
+    <div class="ayuda">Agregá “(fecha)” al final para que pida una fecha.</div>
     ${c.id ? `<label class="check"><input type="checkbox" name="activa" ${c.activa ? 'checked' : ''}> Categoría activa (si la desactivás, no aparece)</label>` : ''}`;
 }
 async function editarCategoria(c) {
@@ -842,6 +980,7 @@ async function editarCategoria(c) {
     avisar_meses_antes: x.avisar === '' ? null : Number(x.avisar),
     repetir_cada_dias: x.repetir === '' ? null : Number(x.repetir),
     destinatarios: x.destinatarios || [],
+    campos: textoACampos(x.campos),
   };
   if (c) { datos.id = c.id; datos.activa = !!x.activa; }
   cargando('Guardando…');
@@ -955,6 +1094,164 @@ async function pPapelera() {
   } catch (e) { cont.innerHTML = `<div class="vacio">No se pudo leer la papelera: ${esc(e.message)}</div>`; }
 }
 
+
+/* ---------------- Lector del código de barras del DNI (PDF417) ---------------- */
+let zxingCarga = null;
+function cargarZXing() {
+  if (window.ZXing) return Promise.resolve();
+  if (!zxingCarga) zxingCarga = new Promise((res, rej) => {
+    const sc = document.createElement('script');
+    sc.src = './zxing.min.js';
+    sc.onload = res;
+    sc.onerror = () => { zxingCarga = null; rej(new Error('No se pudo cargar el lector')); };
+    document.head.appendChild(sc);
+  });
+  return zxingCarga;
+}
+
+async function imagenesParaLeer(buf, mime, intento) {
+  const out = [];
+  const lado = intento === 0 ? 2200 : 3400;   // segundo intento: más resolución
+  if ((mime || '').startsWith('image/')) {
+    const bmp = await createImageBitmap(new Blob([buf], { type: mime }));
+    const k = Math.min(1, lado / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    out.push(c);
+    return out;
+  }
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf.slice(0)), isEvalSupported: false }).promise;
+  for (let n = 1; n <= Math.min(pdf.numPages, 3); n++) {
+    const pag = await pdf.getPage(n);
+    const v1 = pag.getViewport({ scale: 1 });
+    const vp = pag.getViewport({ scale: lado / Math.max(v1.width, v1.height) });
+    const c = document.createElement('canvas');
+    c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    await pag.render({ canvasContext: ctx, viewport: vp }).promise;
+    out.push(c);
+  }
+  return out;
+}
+
+function rotarCanvas(c, grados) {
+  const r = document.createElement('canvas');
+  const g = grados % 180 !== 0;
+  r.width = g ? c.height : c.width; r.height = g ? c.width : c.height;
+  const x = r.getContext('2d');
+  x.translate(r.width / 2, r.height / 2); x.rotate(grados * Math.PI / 180);
+  x.drawImage(c, -c.width / 2, -c.height / 2);
+  return r;
+}
+
+function leerPDF417(canvas) {
+  const ZX = window.ZXing;
+  const hints = new Map();
+  hints.set(ZX.DecodeHintType.POSSIBLE_FORMATS, [ZX.BarcodeFormat.PDF_417]);
+  hints.set(ZX.DecodeHintType.TRY_HARDER, true);
+  const lector = new ZX.PDF417Reader();
+  for (const g of [0, 90, 270]) {
+    const c = g ? rotarCanvas(canvas, g) : canvas;
+    try {
+      const bmp = new ZX.BinaryBitmap(new ZX.HybridBinarizer(new ZX.HTMLCanvasElementLuminanceSource(c)));
+      const r = lector.decode(bmp, hints);
+      if (r && r.getText()) return r.getText();
+    } catch (e) { /* no encontrado en esta orientación */ }
+  }
+  return null;
+}
+
+function cuilCalculado(dni, prefijo) {
+  const num = String(prefijo) + String(dni).padStart(8, '0');
+  const mult = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2];
+  const suma = mult.reduce((a, m, i) => a + m * Number(num[i]), 0);
+  let dv = 11 - (suma % 11);
+  if (dv === 11) dv = 0;
+  return dv;
+}
+function armarCUIL(dni, sexo, campo) {
+  if (!/^\d{7,8}$/.test(dni)) return '';
+  // Si el código trae prefijo + dígito (ej. "204"), y es coherente, se usa
+  if (/^\d{3}$/.test(campo || '') && ['20', '23', '24', '27'].includes(campo.slice(0, 2)) && cuilCalculado(dni, campo.slice(0, 2)) === Number(campo[2])) {
+    return `${campo.slice(0, 2)}-${dni}-${campo[2]}`;
+  }
+  let pre = sexo === 'F' ? '27' : '20';
+  let dv = cuilCalculado(dni, pre);
+  if (dv === 10) { pre = '23'; dv = sexo === 'F' ? 4 : 9; }
+  return `${pre}-${dni}-${dv}`;
+}
+
+// Interpreta el texto del código del DNI argentino (formato nuevo y viejo)
+function parsearDNI(txt) {
+  const p = String(txt).split('@').map(x => x.trim());
+  const fecha = x => { const m = (x || '').match(/^(\d{2})\/(\d{2})\/(\d{4})$/); return m ? `${m[3]}-${m[2]}-${m[1]}` : ''; };
+  const sexo = x => ({ M: 'Masculino', F: 'Femenino', X: 'X' }[x] || x || '');
+  // Nuevo (desde 2012): trámite@apellido@nombres@sexo@dni@ejemplar@nacimiento@emisión@...
+  if (p.length >= 8 && /^\d{8,}$/.test(p[0]) && /^\d{7,8}$/.test(p[4])) {
+    return {
+      'N° de trámite': p[0], 'Apellido': p[1], 'Nombres': p[2], 'Sexo': sexo(p[3]),
+      'N° de DNI': p[4], 'Ejemplar': p[5], 'Nacimiento': fecha(p[6]), 'Emisión': fecha(p[7]),
+      'CUIL': armarCUIL(p[4], p[3], p[8]),
+    };
+  }
+  // Viejo: @dni@ejemplar@?@apellido@nombres@nacionalidad@nacimiento@sexo@emisión@trámite@...
+  if (p[0] === '' && /^\d{7,8}$/.test(p[1])) {
+    return {
+      'N° de DNI': p[1], 'Ejemplar': p[2], 'Apellido': p[4], 'Nombres': p[5], 'Nacionalidad': p[6],
+      'Nacimiento': fecha(p[7]), 'Sexo': sexo(p[8]), 'Emisión': fecha(p[9]), 'N° de trámite': p[10] || '',
+      'CUIL': armarCUIL(p[1], p[8], ''),
+    };
+  }
+  return null;
+}
+
+async function archivoDelForm() {
+  if (F.archivo) return { buf: F.archivo.buf, mime: F.archivo.mime };
+  if (F.modo === 'editar') {
+    const d = docPorId(F.docId);
+    const reg = d && await DB.get('pdfs', d.archivo_id);
+    if (reg) return { buf: reg.data, mime: reg.mime };
+  }
+  if (F.entrada) {
+    if (!F.entradaBuf) {
+      const a = await api('entrada_archivo', { id: F.entrada.id });
+      F.entradaBuf = { buf: b64ToBuf(a.b64), mime: a.mime };
+    }
+    return F.entradaBuf;
+  }
+  return null;
+}
+
+async function leerDNI() {
+  leerCamposForm();
+  cargando('Buscando el código de barras…');
+  let datos = null;
+  try {
+    const arch = await archivoDelForm();
+    if (!arch) { cargando(false); toast('Primero elegí el archivo'); return; }
+    await cargarZXing();
+    const imgs = await imagenesParaLeer(arch.buf, arch.mime, F.intentosDNI);
+    for (const c of imgs) {
+      const txt = leerPDF417(c);
+      if (txt) { datos = parsearDNI(txt); if (datos) break; }
+    }
+  } catch (e) { /* se trata como no leído */ }
+  cargando(false);
+  if (!F) return;
+  if (datos) {
+    Object.entries(datos).forEach(([k, v]) => { if (v) F.datos[k] = v; });
+    F.intentosDNI = 0;
+    repintarForm();
+    toast('Datos leídos del código. Revisalos antes de guardar.');
+  } else {
+    F.intentosDNI++;
+    repintarForm();
+    toast(F.intentosDNI >= 2 ? 'No pude leerlo. Completá los datos a mano.' : 'No pude leer el código. Probá una vez más.');
+  }
+}
+
 /* ---------------- Acciones (clicks) ---------------- */
 const ACC = {
   'vincular': vincular,
@@ -981,6 +1278,11 @@ const ACC = {
     const y = window.scrollY; render(); window.scrollTo(0, y);
   },
   'compartir'(el) { compartir(el.dataset.id); },
+  'pantalla-completa'() { pantallaCompleta(); },
+  'copiar-valor'(el) { copiarTexto(el.dataset.v, 'Copiado: ' + el.dataset.v); },
+  'copiar-datos'(el) { copiarTexto(textoDatos(docPorId(el.dataset.id)), 'Datos copiados'); },
+  'whatsapp-datos'(el) { window.open('https://wa.me/?text=' + encodeURIComponent(textoDatos(docPorId(el.dataset.id))), '_blank'); },
+  'leer-dni': leerDNI,
   'agregar'() {
     if (!requiereConexion()) return;
     nuevoForm(); go('form');

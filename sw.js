@@ -1,5 +1,5 @@
 /* Documentos Familia — service worker: guarda la app en el teléfono para usarla sin internet */
-const CACHE = 'documentos-v1.0.2';
+const CACHE = 'documentos-v1.1.0';
 const ARCHIVOS = [
   './',
   './index.html',
@@ -7,6 +7,7 @@ const ARCHIVOS = [
   './manifest.json',
   './pdf.min.mjs',
   './pdf.worker.min.mjs',
+  './zxing.min.js',
   './icon-192.png',
   './icon-512.png',
   './apple-touch-icon.png',
