@@ -6,7 +6,7 @@
 import * as pdfjsLib from './pdf.min.mjs';
 pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 const PREFIJO_CODIGO = 'DOCFAM1:';
 const TIPOS_TITULAR = ['Persona', 'Mascota', 'Vehículo', 'Otro'];
 const BLOQUEO_TRAS_MS = 60 * 1000;   // vuelve a pedir Face ID tras 1 minuto en segundo plano
@@ -426,12 +426,17 @@ function pVincular() {
 }
 
 async function vincular() {
-  const txt = document.getElementById('codigo').value.replace(/\s+/g, '');
-  const i = txt.indexOf(PREFIJO_CODIGO);
-  if (i < 0) { toast('El código no es válido'); return; }
+  // Acepta el código aunque se haya copiado el mail entero, con saltos de línea o caracteres invisibles
+  const crudo = document.getElementById('codigo').value.replace(/[­​-‍﻿]/g, '');
+  const candidatos = [crudo, crudo.replace(/\s+/g, '')]
+    .map(t => (t.match(/DOCFAM1:([A-Za-z0-9_-]{20,})/) || [])[1]).filter(Boolean);
+  let o = null;
+  for (const c of candidatos) {
+    try { o = JSON.parse(b64urlDecodeTexto(c)); break; } catch (e) { /* probar el siguiente */ }
+  }
+  if (!o) { toast('No encontré el código. Copiá desde “DOCFAM1:” hasta el final.'); return; }
   let cfg;
   try {
-    const o = JSON.parse(b64urlDecodeTexto(txt.slice(i + PREFIJO_CODIGO.length)));
     cfg = { url: o.u, clave: o.k, familia: o.f || '' };
     if (!/^https:\/\/script\.google\.com\//.test(cfg.url) || !cfg.clave) throw 0;
   } catch (e) { toast('El código no es válido'); return; }

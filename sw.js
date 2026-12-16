@@ -1,5 +1,5 @@
 /* Documentos Familia — service worker: guarda la app en el teléfono para usarla sin internet */
-const CACHE = 'documentos-v1.0.1';
+const CACHE = 'documentos-v1.0.2';
 const ARCHIVOS = [
   './',
   './index.html',
